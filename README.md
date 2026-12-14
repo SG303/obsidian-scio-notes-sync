@@ -1,13 +1,29 @@
-# Scio Notes for Obsidian
+<p align="center"><img src="assets/icon.svg" alt="Scio Notes for Obsidian logo" width="160"></p>
+<h1 align="center">Scio Notes for Obsidian</h1>
+<p align="center"><b>One-way sync from Scio to Obsidian, with notes and images available offline</b></p>
+
+> [!NOTE]
+> Personal project, built with AI coding agents under my supervision. Review the code carefully before you use it.
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Requirements and privacy](#requirements-and-privacy)
+- [Install on Android](#install-on-android)
+- [Update an existing installation](#update-an-existing-installation)
+- [Daily use](#daily-use)
+- [Protecting your vault](#protecting-your-vault)
+- [Build and package (maintainers)](#build-and-package-maintainers)
+- [Status](#status)
+- [Support and license](#support-and-license)
+
+## Overview
 
 One-way sync from [Scio](https://github.com/SG303/scio) to an Obsidian vault on
 **desktop and Android**, with Markdown notes and images available offline.
 Scio remains the source. This plugin never creates, changes or deletes anything
 on the Scio server and makes no AI calls. No Obsidian account or paid sync service
 is required.
-
-> [!NOTE]
-> Personal project, built with AI coding agents under my supervision. Review the code carefully before you use it.
 
 This is an independent community plugin, not an official Obsidian product.
 Repository name: `obsidian-scio-notes-sync`. Installed plugin ID: `scio-notes`.
