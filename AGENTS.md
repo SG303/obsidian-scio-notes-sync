@@ -36,7 +36,7 @@ Scio, the parent project's instructions also apply.
 
 ## Verification and workflow
 
-- Node.js 22.13+ and Python 3.10+ are required for development. Use `npm ci`.
+- Node.js 26+ and Python 3.10+ are required for development. Use `npm ci`.
 - `npm run check` runs TypeScript, official Obsidian lint rules, sync tests,
   version consistency and Python release/export tests. Never commit with a
   failing available check.

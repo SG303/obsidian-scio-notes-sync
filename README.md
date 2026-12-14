@@ -131,7 +131,7 @@ Community-directory installation and updates are not available yet.
 
 ## Build and package (maintainers)
 
-From the repository root, with Node.js 22.13+, npm and Python 3.10+ installed:
+From the repository root, with Node.js 26+, npm and Python 3.10+ installed:
 
 ```sh
 npm ci
