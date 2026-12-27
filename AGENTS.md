@@ -53,8 +53,9 @@ Scio, the parent project's instructions also apply.
 - Document relevant changes under `## [Unreleased]` in `CHANGELOG.md`. The
   authoritative plugin version is `manifest.json`; use the release helper to
   synchronize package files and `versions.json`. Scio's app version is separate.
-- Publish tags/releases and submit to the community directory only on explicit
-  request. Never rewrite existing tags or published release artifacts.
+- Merging a new version to `main` publishes its tag and release. Merge release
+  PRs and submit to the community directory only on explicit request. Never push
+  release tags by hand. Never rewrite existing tags or published release artifacts.
 
 ## Deviations from baseline
 

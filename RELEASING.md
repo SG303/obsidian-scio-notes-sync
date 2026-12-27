@@ -1,8 +1,9 @@
 # Repository setup and release management
 
-This is **SG303/obsidian-scio-notes-sync**. Pushing release tags and submitting
-to the Obsidian directory are separate, explicit actions. Release preparation
-alone publishes nothing. All GitHub content must be in English.
+This is **SG303/obsidian-scio-notes-sync**. Merging a new version to `main`
+publishes it. Merging a release PR and submitting to the Obsidian directory are
+separate, explicit actions. Preparing a release on a branch publishes nothing.
+All GitHub content must be in English.
 
 ## Create the repository when authorized
 
@@ -16,9 +17,10 @@ alone publishes nothing. All GitHub content must be in English.
    `.github/`, `.gitignore` and `.nvmrc`. Do not upload the enclosing folder,
    `node_modules`, `dist`, compiled `main.js`, `.obsidian` or `data.json`.
 4. Use `main` as the default branch. The initial commit can be
-   `feat: add Scio notes sync plugin`. Pushing `main` runs checks, without
-   publishing anything. Enable branch protection requiring PRs and the
-   workflow's `checks` job once it has run.
+   `feat: add Scio notes sync plugin`. Pushing `main` runs the
+   checks and then publishes the version in `manifest.json` if its tag does not
+   exist yet, so push only when that release is authorized. Enable branch
+   protection requiring PRs and the workflow's `checks` job once it has run.
 5. Verify that the homepage, author and repository metadata match the actual
    GitHub owner. `private: true` in `package.json` only prevents accidental npm
    publication; it does not make the GitHub repository private.
@@ -66,30 +68,34 @@ python3 scripts/release.py check --tag 0.1.1
 
 The helper synchronizes version files and dates the Unreleased notes. It creates
 no commit, tag or release. Substitute the version chosen for the release.
-Review the changes and merge the PR as `chore: release X.Y.Z` after checks pass.
+Review the changes and open the PR as `chore: release X.Y.Z`. **Merging it
+publishes the release**, so merge only as described below.
 
 ## Publish only when requested
 
-After the release PR has merged, check out and update `main`, verify a clean
-working tree and run the local checks. Explicitly push a new annotated tag:
+Publishing means merging the release PR. Merge it only on explicit request, after
+the local and manual checks above and with a green `checks` job. Do not push
+tags by hand: the workflow creates the tag and no longer reacts to tag pushes,
+and a version whose tag already exists is treated as released.
 
-```sh
-python3 scripts/release.py check --tag 0.1.1
-git tag -a 0.1.1 -m 'Scio Notes 0.1.1'
-git push origin 0.1.1
-```
+On every push to `main`, the **Plugin checks and release** workflow:
 
-The **Plugin checks and release** workflow runs all checks and builds the
-artifacts. Only its tag-triggered release job receives write permissions. It
-validates the exact version, dated release notes and that the tagged commit is
-on `main` before publishing a GitHub Release with separate `main.js`,
-`manifest.json`, `LICENSE` and `scio-notes.zip` attachments. It uses the built-in
-`GITHUB_TOKEN`; no personal token or additional secret is required.
+1. runs all checks and builds the artifacts in the `checks` job;
+2. validates that all version files match and looks up the tag `X.Y.Z`. If it
+   exists, nothing is published. If the lookup fails, the job fails;
+3. reads the dated release notes from `CHANGELOG.md` and fails without them;
+4. creates the tag on the merged commit and a GitHub Release with separate
+   `main.js`, `manifest.json`, `LICENSE` and `scio-notes.zip` attachments, which
+   are the exact files built by the `checks` job.
+
+Only the release job receives write permissions. It uses the built-in
+`GITHUB_TOKEN`; no personal token or additional secret is required. Wait for the
+run to finish before merging another release PR, then check the release page.
 
 Do not move/delete existing release tags or overwrite published assets. The
 workflow deliberately has no clobber option. If a run fails, inspect its logs
-before retrying. An existing release must be reviewed before retrying a create
-step; code changes require a new version. Publish versions in increasing order.
+before re-running it. An existing release or tag must be reviewed before
+retrying; code changes require a new version. Publish versions in increasing order.
 
 ## Submit to the community directory
 
