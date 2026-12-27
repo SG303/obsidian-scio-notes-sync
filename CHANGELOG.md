@@ -9,6 +9,8 @@ from the Scio application. Public releases are recorded in dated sections below.
 ### Changed
 
 - Development now requires Node.js 26+ (was 22.13+); CI uses Node.js 26.
+- Releases are now published when a new version is merged to `main`, instead of
+  by pushing a tag by hand.
 
 ## [0.1.1] - 2026-11-08
 
