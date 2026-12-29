@@ -6,6 +6,12 @@ from the Scio application. Public releases are recorded in dated sections below.
 
 ## [Unreleased]
 
+### Added
+
+- Optional read-only Scio API key support (`Authorization: Bearer`) in plugin
+  settings, bound to the exact normalized server origin, with clear HTTP 401/403
+  errors and clean mid-sync abort on authentication failures.
+
 ### Changed
 
 - Development now requires Node.js 26+ (was 22.13+); CI uses Node.js 26.

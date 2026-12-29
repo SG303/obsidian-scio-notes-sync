@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Client, Note, SyncState, Vault, digest, serverUrl, syncNotes, targetFolder } from '../src/sync';
+import {
+  AuthError, Client, HttpRequest, HttpResponse, Note, ScioClient, SyncState, Vault,
+  digest, hasSavedApiKey, resolveApiKey, scioRequestUrl, serverUrl, syncNotes, targetFolder,
+  updateApiKeySettings, validateApiKey,
+} from '../src/sync';
 
 const server = 'http://100.64.0.1:8001';
 const imageName = `${'a'.repeat(32)}.png`;
@@ -319,4 +323,223 @@ test('validates root addresses and blocks vault path traversal or hidden folders
   for (const value of ['', '../Scio', '/Scio', 'Scio/../notes', '.obsidian', 'Scio/.hidden', 'Scio\\notes', 'Scio//notes', 'Scio/']) {
     assert.throws(() => targetFolder(value));
   }
+});
+
+test('validates API keys, trims surrounding spaces and never leaks rejected keys', () => {
+  assert.equal(validateApiKey(''), '');
+  assert.equal(validateApiKey('   '), '');
+  assert.equal(validateApiKey('  scio_ro_!#$%&*+-./:=?_~  '), 'scio_ro_!#$%&*+-./:=?_~');
+  const invalidKeys = [
+    'secret with space',
+    'secret\nline',
+    'secret\r\nheader',
+    'secret\n',
+    '\tsecret',
+    'secret\x00null',
+    'secret\x7fdel',
+    'schlüssel-äöü',
+    'key-🔑',
+  ];
+  for (const bad of invalidKeys) {
+    assert.throws(() => validateApiKey(bad), error => {
+      assert.ok(error instanceof Error);
+      assert.ok(!error.message.includes(bad));
+      assert.ok(!error.message.includes(bad.trim()));
+      return true;
+    });
+  }
+});
+
+test('binds saved API keys to the exact normalized server origin and handles updates', () => {
+  const key = 'scio_ro_secret_123';
+  const otherServer = 'https://other.example.com';
+
+  // Legacy data.json without API key fields loads cleanly with no key.
+  assert.equal(resolveApiKey({}, server), undefined);
+  assert.equal(hasSavedApiKey({}, server), false);
+
+  // Exact normalized origin matches, even if active server input has a trailing slash.
+  const bound = { apiKey: key, apiKeyServer: server };
+  assert.equal(resolveApiKey(bound, `${server}/`), key);
+  assert.equal(hasSavedApiKey(bound, `${server}/`), true);
+
+  // Missing, unnormalized or mismatched apiKeyServer must never expose the key.
+  assert.equal(resolveApiKey({ apiKey: key }, server), undefined);
+  assert.equal(resolveApiKey({ apiKey: key, apiKeyServer: `${server}/` }, server), undefined);
+  assert.equal(resolveApiKey(bound, otherServer), undefined);
+  assert.equal(hasSavedApiKey(bound, otherServer), false);
+
+  // Hand-edited invalid key bound to active server fails without leaking the key.
+  const corrupted = 'bad\nsecret_value';
+  assert.throws(() => resolveApiKey({ apiKey: corrupted, apiKeyServer: server }, server), error => {
+    assert.ok(error instanceof Error);
+    assert.ok(!error.message.includes('secret_value'));
+    return true;
+  });
+
+  // Saving other settings for the same server keeps the saved key.
+  assert.deepEqual(updateApiKeySettings(bound, `${server}/`, ''), { apiKey: key, apiKeyServer: server });
+
+  // Changing the server address without entering a new key clears the old key.
+  assert.deepEqual(updateApiKeySettings(bound, `${otherServer}/`, ''), { apiKey: '', apiKeyServer: '' });
+
+  // Changing the server address with a new key binds it to the new normalized origin.
+  assert.deepEqual(updateApiKeySettings(bound, `${otherServer}/`, '  new_key_456  '), {
+    apiKey: 'new_key_456',
+    apiKeyServer: otherServer,
+  });
+});
+
+function mockHttp(handler: (request: HttpRequest) => Partial<HttpResponse> | Promise<Partial<HttpResponse>>) {
+  const requests: HttpRequest[] = [];
+  const transport = async (request: HttpRequest): Promise<HttpResponse> => {
+    requests.push(request);
+    const res = await handler(request);
+    return {
+      status: res.status ?? 200,
+      headers: res.headers ?? {},
+      json: res.json,
+      arrayBuffer: res.arrayBuffer ?? new ArrayBuffer(0),
+    };
+  };
+  return { requests, transport };
+}
+
+test('ScioClient omits Authorization without key and sends Bearer on all GET endpoints with key', async () => {
+  const subjectPayload = [{ id: 3, title: 'Biology' }];
+  const notesPayload = [{ id: 12, subject_id: 3, updated_at: '2026-11-05T10:00:00' }];
+  const notePayload = { id: 12, subject_id: 3, title: 'Cells', content: 'Body', updated_at: '2026-11-05T10:00:00' };
+  const imgBytes = new Uint8Array([1, 2, 3]).buffer;
+
+  const handler = (req: HttpRequest): Partial<HttpResponse> => {
+    if (req.url.endsWith('/api/subjects')) return { json: subjectPayload };
+    if (req.url.endsWith('/api/subjects/3/lectures')) return { json: notesPayload };
+    if (req.url.endsWith('/api/lectures/12')) return { json: notePayload };
+    return { headers: { 'Content-Type': 'image/png' }, arrayBuffer: imgBytes };
+  };
+
+  // Without API key: no Authorization header on any request.
+  const withoutKey = mockHttp(handler);
+  const plainClient = new ScioClient(`${server}/`, withoutKey.transport);
+  assert.deepEqual(await plainClient.subjects(), subjectPayload);
+  assert.deepEqual(await plainClient.notes(3), notesPayload);
+  assert.deepEqual(await plainClient.note(12), notePayload);
+  assert.equal((await plainClient.image(imageUrl)).byteLength, 3);
+  assert.equal(withoutKey.requests.length, 4);
+  for (const req of withoutKey.requests) {
+    assert.equal(req.method, 'GET');
+    assert.equal(new URL(req.url).origin, server);
+    assert.equal(req.headers, undefined);
+  }
+
+  // With API key: Authorization: Bearer <key> on subjects, notes, note and image.
+  const key = 'scio_ro_token_xyz';
+  const withKey = mockHttp(handler);
+  const authClient = new ScioClient(`${server}/`, withKey.transport, key);
+  await authClient.subjects();
+  await authClient.notes(3);
+  await authClient.note(12);
+  await authClient.image(imageUrl);
+  assert.equal(withKey.requests.length, 4);
+  for (const req of withKey.requests) {
+    assert.equal(req.method, 'GET');
+    assert.equal(new URL(req.url).origin, server);
+    assert.deepEqual(req.headers, { Authorization: `Bearer ${key}` });
+  }
+
+  // Rejects non-root or cross-origin paths before sending any request.
+  for (const badPath of ['https://example.com/api/subjects', '//example.com/api/subjects', '/\\example.com/api/subjects', 'api/subjects']) {
+    assert.throws(() => scioRequestUrl(server, badPath));
+  }
+});
+
+test('ScioClient distinguishes 401 with/without key, handles 403 and never leaks the key', async () => {
+  const key = 'scio_ro_very_secret_token';
+
+  const unauth401 = new ScioClient(server, mockHttp(() => ({ status: 401 })).transport);
+  await assert.rejects(() => unauth401.subjects(), error => {
+    assert.ok(error instanceof AuthError);
+    assert.equal(error.status, 401);
+    assert.match(error.message, /requires an API key/i);
+    assert.match(error.message, /Settings → Scio Notes/);
+    return true;
+  });
+
+  const rejected401 = new ScioClient(server, mockHttp(() => ({ status: 401 })).transport, key);
+  await assert.rejects(() => rejected401.subjects(), error => {
+    assert.ok(error instanceof AuthError);
+    assert.equal(error.status, 401);
+    assert.match(error.message, /rejected the saved API key/i);
+    assert.match(error.message, /Settings → Scio Notes/);
+    assert.ok(!error.message.includes(key));
+    return true;
+  });
+
+  const forbidden403 = new ScioClient(server, mockHttp(() => ({ status: 403 })).transport, key);
+  await assert.rejects(() => forbidden403.note(12), error => {
+    assert.ok(error instanceof AuthError);
+    assert.equal(error.status, 403);
+    assert.match(error.message, /read permission/i);
+    assert.match(error.message, /Settings → Scio Notes/);
+    assert.ok(!error.message.includes(key));
+    return true;
+  });
+
+  const unauth403 = new ScioClient(server, mockHttp(() => ({ status: 403 })).transport);
+  await assert.rejects(() => unauth403.subjects(), error => {
+    assert.ok(error instanceof AuthError);
+    assert.equal(error.status, 403);
+    assert.match(error.message, /read access/i);
+    assert.match(error.message, /Settings → Scio Notes/);
+    return true;
+  });
+
+  const leakyTransport = new ScioClient(server, async () => {
+    throw new Error(`Request failed with header Bearer ${key}`);
+  }, key);
+  await assert.rejects(() => leakyTransport.subjects(), error => {
+    assert.ok(error instanceof Error);
+    assert.ok(!error.message.includes(key));
+    assert.ok(error.message.includes('[redacted]'));
+    return true;
+  });
+});
+
+test('mid-sync 401 aborts cleanly without collecting per-note errors and keeps saved progress', async () => {
+  const f = fixture();
+  f.subjects.push({ id: 4, title: 'Chemistry' }, { id: 5, title: 'Physics' });
+  f.notes.push(
+    { id: 13, subject_id: 3, title: 'Mitosis', content: 'Second note', updated_at: '2026-11-05T10:00:00' },
+    { id: 14, subject_id: 4, title: 'Atoms', content: 'Third note', updated_at: '2026-11-05T10:00:00' },
+  );
+  let notesCalls = 0;
+  const origNotes = f.client.notes;
+  f.client.notes = async id => {
+    notesCalls++;
+    if (id === 4) throw new AuthError(401, 'Scio rejected the saved API key (HTTP 401). Update or remove it in Settings → Scio Notes.');
+    return origNotes(id);
+  };
+
+  await assert.rejects(f.run, error => error instanceof AuthError && error.status === 401);
+  // First subject's two notes were saved; third subject was never requested after 401.
+  assert.equal(f.files.size, 2);
+  assert.equal(f.calls.save, 2);
+  assert.equal(notesCalls, 2);
+});
+
+test('mid-sync 403 during note or image fetch aborts immediately and keeps prior notes', async () => {
+  const f = fixture();
+  f.notes.push(
+    { id: 13, subject_id: 3, title: 'Second', content: `![diagram](${imageUrl})`, updated_at: '2026-11-05T10:00:00' },
+    { id: 14, subject_id: 3, title: 'Third', content: 'Never fetched', updated_at: '2026-11-05T10:00:00' },
+  );
+  f.hooks.image = () => {
+    throw new AuthError(403, 'Your Scio API key lacks read permission for notes (HTTP 403).');
+  };
+
+  await assert.rejects(f.run, error => error instanceof AuthError && error.status === 403);
+  assert.equal(f.files.size, 1);
+  assert.ok(f.files.has(notePath));
+  assert.equal(f.calls.note, 2);
+  assert.equal(f.calls.save, 1);
 });

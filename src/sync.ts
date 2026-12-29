@@ -25,6 +25,24 @@ export interface Entry {
 }
 export interface SyncState { entries: Record<string, Entry> }
 export interface Result { updated: number; unchanged: number; conflicts: string[]; errors: string[] }
+export interface ApiKeySettings { apiKey?: string; apiKeyServer?: string }
+export interface HttpRequest { url: string; method: 'GET'; headers?: Record<string, string> }
+export interface HttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  readonly json: unknown;
+  readonly arrayBuffer: ArrayBuffer;
+}
+export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>;
+
+const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
+
+export class AuthError extends Error {
+  constructor(readonly status: 401 | 403, message: string) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
 
 export function serverUrl(value: string): string {
   const url = new URL(value.trim());
@@ -69,6 +87,156 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function redactSecret(message: string, secret?: unknown): string {
+  return typeof secret === 'string' && secret ? message.split(secret).join('[redacted]') : message;
+}
+
+export function validateApiKey(value: string): string {
+  const trimmed = value.replace(/^ +| +$/g, '');
+  if (!trimmed) return '';
+  if (!PRINTABLE_ASCII.test(trimmed)) {
+    throw new Error('Scio API key must use printable ASCII characters without spaces or line breaks.');
+  }
+  return trimmed;
+}
+
+export function hasSavedApiKey(settings: ApiKeySettings, server: string): boolean {
+  if (!server.trim()) return false;
+  try {
+    const normalized = serverUrl(server);
+    return typeof settings.apiKey === 'string' && settings.apiKey.length > 0 && settings.apiKeyServer === normalized;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveApiKey(settings: ApiKeySettings, server: string): string | undefined {
+  const normalized = serverUrl(server);
+  if (typeof settings.apiKey !== 'string' || !settings.apiKey) return undefined;
+  if (typeof settings.apiKeyServer !== 'string' || settings.apiKeyServer !== normalized) return undefined;
+  if (!PRINTABLE_ASCII.test(settings.apiKey)) {
+    throw new Error('Saved Scio API key is invalid. Re-enter or remove it in Settings → Scio Notes.');
+  }
+  return settings.apiKey;
+}
+
+export function updateApiKeySettings(
+  current: ApiKeySettings,
+  nextServer: string,
+  enteredApiKey: string,
+): { apiKey: string; apiKeyServer: string } {
+  const normalized = serverUrl(nextServer);
+  const validated = validateApiKey(enteredApiKey);
+  if (validated) return { apiKey: validated, apiKeyServer: normalized };
+  const existing = resolveApiKey(current, normalized);
+  return existing ? { apiKey: existing, apiKeyServer: normalized } : { apiKey: '', apiKeyServer: '' };
+}
+
+export function scioRequestUrl(server: string, path: string): string {
+  const origin = serverUrl(server);
+  if (!path.startsWith('/') || path.startsWith('//')) {
+    throw new Error('Refused to request a path outside the configured Scio server.');
+  }
+  const url = new URL(path, origin);
+  if (url.origin !== origin) {
+    throw new Error('Refused to request a path outside the configured Scio server.');
+  }
+  return url.toString();
+}
+
+export function authHeaders(apiKey?: string): Record<string, string> | undefined {
+  if (!apiKey) return undefined;
+  if (!PRINTABLE_ASCII.test(apiKey)) {
+    throw new Error('Saved Scio API key is invalid. Re-enter or remove it in Settings → Scio Notes.');
+  }
+  return { Authorization: `Bearer ${apiKey}` };
+}
+
+export function httpStatusError(status: number, hasApiKey: boolean): Error {
+  if (status === 401) {
+    return new AuthError(401, hasApiKey
+      ? 'Scio rejected the saved API key (HTTP 401). Update or remove it in Settings → Scio Notes.'
+      : 'Scio requires an API key (HTTP 401). Add a read-only API key in Settings → Scio Notes.');
+  }
+  if (status === 403) {
+    return new AuthError(403, hasApiKey
+      ? 'Your Scio API key lacks read permission for notes (HTTP 403). Check its permissions in Scio or update it in Settings → Scio Notes.'
+      : 'Scio denied read access to notes (HTTP 403). Add a read-only API key in Settings → Scio Notes or check server permissions.');
+  }
+  return new Error(`Scio returned HTTP ${status}. Check the address and connection.`);
+}
+
+export async function scioGet(
+  transport: HttpTransport,
+  server: string,
+  path: string,
+  apiKey?: string,
+): Promise<HttpResponse> {
+  const url = scioRequestUrl(server, path);
+  const headers = authHeaders(apiKey);
+  const request: HttpRequest = headers ? { url, method: 'GET', headers } : { url, method: 'GET' };
+  let response: HttpResponse;
+  try {
+    response = await transport(request);
+  } catch (error) {
+    if (error instanceof AuthError) throw error;
+    throw new Error(`Unable to read Scio: ${redactSecret(errorMessage(error), apiKey)}`);
+  }
+  if (response.status !== 200) {
+    const statusError = httpStatusError(response.status, Boolean(apiKey));
+    if (statusError instanceof AuthError) throw statusError;
+    throw new Error(`Unable to read Scio: ${statusError.message}`);
+  }
+  return response;
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+function identity(value: unknown): value is Record<string, unknown> & { id: number } {
+  return object(value) && Number.isSafeInteger(value.id) && (value.id as number) > 0;
+}
+function isSubject(value: unknown): value is Subject {
+  return identity(value) && typeof value.title === 'string';
+}
+function isSummary(value: unknown): value is NoteSummary {
+  return identity(value) && Number.isSafeInteger(value.subject_id) && typeof value.updated_at === 'string';
+}
+function isNote(value: unknown): value is Note {
+  return isSummary(value) && object(value) && typeof value.title === 'string' && typeof value.content === 'string';
+}
+function checked<T>(value: unknown, guard: (value: unknown) => value is T): T {
+  if (!guard(value)) throw new Error('Unexpected Scio response. Check the server address and Scio version.');
+  return value;
+}
+
+export class ScioClient implements Client {
+  private server: string;
+  constructor(server: string, private transport: HttpTransport, private apiKey?: string) {
+    this.server = serverUrl(server);
+  }
+  private get(path: string) {
+    return scioGet(this.transport, this.server, path, this.apiKey);
+  }
+  async subjects() {
+    return checked((await this.get('/api/subjects')).json,
+      (value): value is Subject[] => Array.isArray(value) && value.every(isSubject));
+  }
+  async notes(subjectId: number) {
+    return checked((await this.get(`/api/subjects/${subjectId}/lectures`)).json,
+      (value): value is NoteSummary[] => Array.isArray(value) && value.every(isSummary) && value.every(note => note.subject_id === subjectId));
+  }
+  async note(id: number) {
+    return checked((await this.get(`/api/lectures/${id}`)).json, isNote);
+  }
+  async image(path: string) {
+    const response = await this.get(path);
+    const type = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'content-type')?.[1] ?? '';
+    if (!/^image\/(png|jpeg|gif|webp)(;|$)/i.test(type)) throw new Error('Scio returned an invalid image response.');
+    return response.arrayBuffer;
+  }
+}
+
 export async function syncNotes(options: {
   server: string; folder: string; client: Client; vault: Vault; state: SyncState;
   save: () => Promise<void>; cancelled?: () => boolean;
@@ -83,7 +251,11 @@ export async function syncNotes(options: {
     check();
     let notes: NoteSummary[];
     try { notes = await client.notes(subject.id); }
-    catch (error) { result.errors.push(`${subject.title}: ${errorMessage(error)}`); continue; }
+    catch (error) {
+      if (error instanceof AuthError) throw error;
+      result.errors.push(`${subject.title}: ${errorMessage(error)}`);
+      continue;
+    }
     for (const summary of notes) {
       check();
       try {
@@ -155,6 +327,7 @@ export async function syncNotes(options: {
         await save();
         result.updated++;
       } catch (error) {
+        if (error instanceof AuthError) throw error;
         result.errors.push(`Note ${summary.id}: ${errorMessage(error)}`);
       }
     }

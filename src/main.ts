@@ -1,11 +1,16 @@
 import { App, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, requestUrl } from 'obsidian';
-import { Client, Note, NoteSummary, Subject, SyncState, Vault, errorMessage, serverUrl, syncNotes, targetFolder } from './sync';
+import {
+  HttpRequest, HttpResponse, ScioClient, SyncState, Vault,
+  errorMessage, hasSavedApiKey, redactSecret, resolveApiKey, serverUrl, syncNotes, targetFolder, updateApiKeySettings,
+} from './sync';
 
 interface Settings {
   server: string;
   folder: string;
   syncOnOpen: boolean;
   intervalMinutes: number;
+  apiKey: string;
+  apiKeyServer: string;
 }
 interface Data {
   settings: Settings;
@@ -14,64 +19,19 @@ interface Data {
   status: string;
   details: string[];
 }
-const defaults: Settings = { server: '', folder: 'Scio', syncOnOpen: true, intervalMinutes: 5 };
+const defaults: Settings = { server: '', folder: 'Scio', syncOnOpen: true, intervalMinutes: 5, apiKey: '', apiKeyServer: '' };
 
-async function get(url: string) {
+async function obsidianTransport(request: HttpRequest): Promise<HttpResponse> {
   let timer: number | undefined;
   try {
-    const response = await Promise.race([
-      requestUrl({ url, method: 'GET', throw: false }),
+    return await Promise.race([
+      requestUrl({ ...request, throw: false }),
       new Promise<never>((_, reject) => {
         timer = window.setTimeout(() => reject(new Error('Scio did not respond within 30 seconds. Check Tailscale and the server address.')), 30_000);
       }),
     ]);
-    if (response.status !== 200) throw new Error(`Scio returned HTTP ${response.status}. Check the address and connection.`);
-    return response;
-  } catch (error) {
-    throw new Error(`Unable to read Scio: ${errorMessage(error)}`);
   } finally {
     if (timer !== undefined) window.clearTimeout(timer);
-  }
-}
-
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-function identity(value: unknown): value is Record<string, unknown> & { id: number } {
-  return object(value) && Number.isSafeInteger(value.id) && (value.id as number) > 0;
-}
-function isSubject(value: unknown): value is Subject {
-  return identity(value) && typeof value.title === 'string';
-}
-function isSummary(value: unknown): value is NoteSummary {
-  return identity(value) && Number.isSafeInteger(value.subject_id) && typeof value.updated_at === 'string';
-}
-function isNote(value: unknown): value is Note {
-  return isSummary(value) && object(value) && typeof value.title === 'string' && typeof value.content === 'string';
-}
-function checked<T>(value: unknown, guard: (value: unknown) => value is T): T {
-  if (!guard(value)) throw new Error('Unexpected Scio response. Check the server address and Scio version.');
-  return value;
-}
-
-class ScioClient implements Client {
-  constructor(private server: string) {}
-  async subjects() {
-    return checked((await get(`${this.server}/api/subjects`)).json,
-      (value): value is Subject[] => Array.isArray(value) && value.every(isSubject));
-  }
-  async notes(subjectId: number) {
-    return checked((await get(`${this.server}/api/subjects/${subjectId}/lectures`)).json,
-      (value): value is NoteSummary[] => Array.isArray(value) && value.every(isSummary) && value.every(note => note.subject_id === subjectId));
-  }
-  async note(id: number) {
-    return checked((await get(`${this.server}/api/lectures/${id}`)).json, isNote);
-  }
-  async image(path: string) {
-    const response = await get(`${this.server}${path}`);
-    const type = Object.entries(response.headers).find(([key]) => key.toLowerCase() === 'content-type')?.[1] ?? '';
-    if (!/^image\/(png|jpeg|gif|webp)(;|$)/i.test(type)) throw new Error('Scio returned an invalid image response.');
-    return response.arrayBuffer;
   }
 }
 
@@ -208,10 +168,11 @@ export default class ScioNotes extends Plugin {
     try {
       const server = serverUrl(this.data.settings.server);
       const folder = targetFolder(this.data.settings.folder);
+      const apiKey = resolveApiKey(this.data.settings, server);
       const key = JSON.stringify([server, folder]);
       const state = this.data.sources[key] ??= { entries: {} };
       const result = await syncNotes({
-        server, folder, client: new ScioClient(server), vault: new ObsidianVault(this.app), state,
+        server, folder, client: new ScioClient(server, obsidianTransport, apiKey), vault: new ObsidianVault(this.app), state,
         save: () => this.saveData(this.data), cancelled: () => this.stopped,
       });
       this.data.status = `${result.updated} updated, ${result.unchanged} unchanged, ${result.conflicts.length} local edits skipped, ${result.errors.length} errors.`;
@@ -223,11 +184,12 @@ export default class ScioNotes extends Plugin {
         if (manual && this.data.details.length) new StatusModal(this.app, this).open();
       }
     } catch (error) {
+      const message = redactSecret(errorMessage(error), this.data.settings.apiKey);
       this.data.status = 'Sync incomplete. Your existing vault notes are kept.';
-      this.data.details = [errorMessage(error)];
-      if (!this.stopped) new Notice(`Scio: ${errorMessage(error)}`, 10_000);
+      this.data.details = [message];
+      if (!this.stopped) new Notice(`Scio: ${message}`, 10_000);
       try { await this.saveData(this.data); }
-      catch (saveError) { if (!this.stopped) new Notice(`Scio could not save sync status: ${errorMessage(saveError)}`); }
+      catch (saveError) { if (!this.stopped) new Notice(`Scio could not save sync status: ${redactSecret(errorMessage(saveError), this.data.settings.apiKey)}`); }
     } finally {
       this.syncing = false;
       if (!this.stopped) this.statusBar.setText(this.data.details.length ? 'Scio: needs attention' : 'Scio: up to date');
@@ -244,9 +206,36 @@ class ScioSettings extends PluginSettingTab {
     containerEl.createEl('p', { text: 'One-way sync for offline reading. Scio remains the source; nothing is uploaded. Connect Tailscale on this device before syncing.' });
     const settings = { ...this.plugin.data.settings };
     let interval = String(settings.intervalMinutes);
+    let apiKeyInput = '';
+    const savedKey = hasSavedApiKey(this.plugin.data.settings, settings.server);
     new Setting(containerEl).setName('Scio address').setDesc('Base address including http:// or https://, without /api.').addText(text => {
       text.setPlaceholder('https://scio.example.ts.net').setValue(settings.server).onChange(value => { settings.server = value; });
     });
+    const apiKeySetting = new Setting(containerEl)
+      .setName('Scio API key')
+      .setDesc(savedKey
+        ? 'Optional read-only API key from Scio. An API key is saved for this address; leave empty to keep it.'
+        : 'Optional read-only API key from Scio. Leave empty if your server does not require authentication.')
+      .addText(text => {
+        text.inputEl.type = 'password';
+        text.inputEl.autocomplete = 'off';
+        text.inputEl.spellcheck = false;
+        text.setPlaceholder(savedKey ? 'API key saved for this address; leave empty to keep it.' : 'Optional read-only API key')
+          .setValue('')
+          .onChange(value => { apiKeyInput = value; });
+      });
+    if (savedKey || (typeof this.plugin.data.settings.apiKey === 'string' && this.plugin.data.settings.apiKey.length > 0)) {
+      apiKeySetting.addButton(button => button.setButtonText('Remove key').onClick(async () => {
+        if (this.plugin.syncing) { new Notice('Wait for the current sync to finish before changing settings.'); return; }
+        try {
+          this.plugin.data.settings.apiKey = '';
+          this.plugin.data.settings.apiKeyServer = '';
+          await this.plugin.saveData(this.plugin.data);
+          new Notice('Saved Scio API key removed.');
+          this.display();
+        } catch (error) { new Notice(redactSecret(errorMessage(error), this.plugin.data.settings.apiKey), 10_000); }
+      }));
+    }
     new Setting(containerEl).setName('Vault folder').setDesc('New imports are grouped by subject. Existing filenames stay stable when Scio titles change.').addText(text => {
       text.setValue(settings.folder).onChange(value => { settings.folder = value; });
     });
@@ -262,16 +251,19 @@ class ScioSettings extends PluginSettingTab {
     new Setting(containerEl).addButton(button => button.setButtonText('Save settings and sync').setCta().onClick(async () => {
       if (this.plugin.syncing) { new Notice('Wait for the current sync to finish before changing settings.'); return; }
       try {
-        settings.server = serverUrl(settings.server);
-        settings.folder = targetFolder(settings.folder);
+        const server = serverUrl(settings.server);
+        const folder = targetFolder(settings.folder);
         const minutes = Number(interval);
         if (!interval.trim() || !Number.isInteger(minutes) || minutes < 0 || minutes > 60) throw new Error('Enter a sync interval from 0 to 60 minutes.');
-        settings.intervalMinutes = minutes;
-        this.plugin.data.settings = settings;
+        const auth = updateApiKeySettings(this.plugin.data.settings, server, apiKeyInput);
+        this.plugin.data.settings = { ...settings, server, folder, intervalMinutes: minutes, ...auth };
         await this.plugin.saveData(this.plugin.data);
         await this.plugin.sync(true);
         this.display();
-      } catch (error) { new Notice(errorMessage(error), 10_000); }
+      } catch (error) {
+        const message = redactSecret(redactSecret(errorMessage(error), apiKeyInput.trim()), this.plugin.data.settings.apiKey);
+        new Notice(message, 10_000);
+      }
     }));
     new Setting(containerEl).addButton(button => button.setButtonText('Sync now').onClick(async () => {
       await this.plugin.sync(true);

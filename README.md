@@ -48,12 +48,27 @@ use the manual installation steps below.
   filenames, timestamps and SHA-256 baselines are saved in the plugin's local
   `data.json` using Obsidian's plugin storage. No files outside the vault are read
   or written by the plugin.
+- Optional API key authentication: if your Scio server requires an API key, you
+  can configure an optional read-only Scio API key in **Settings → Scio Notes**.
+  When configured, the plugin sends `Authorization: Bearer <key>` on GET requests
+  to that server; when empty, no `Authorization` header is sent.
+- Address binding and local storage: a saved API key is bound to the exact
+  normalized Scio server origin and is cleared if you change the server address
+  without entering a new key (and ignored if `data.json` does not match the
+  active origin). Because the plugin must send the key on each sync, it is stored
+  in plaintext in `.obsidian/plugins/scio-notes/data.json`. Prefer a read-only
+  Scio API key, keep your vault private and never share `data.json`.
+- Redirect limitation: Obsidian's `requestUrl` API does not offer an option to
+  disable HTTP redirects. The plugin only requests paths on your configured Scio
+  server origin; only point it at a trusted Scio server/proxy that does not
+  redirect API requests to third-party hosts.
 - Images hosted outside Scio are not downloaded. They retain their original
   external links; opening such a note may cause Obsidian to contact that host.
 
 The plugin uses Obsidian's native HTTP API to reach private/LAN instances.
-It implements no separate authentication. Keep access restricted to trusted
-devices, as with your normal Scio installation.
+Authentication is optional (via a Scio API key); still keep access restricted to
+trusted devices and use HTTPS over untrusted networks, as with your normal Scio
+installation.
 
 ## Install on Android
 
@@ -73,7 +88,9 @@ devices, as with your normal Scio installation.
    check that your usual Scio address opens over your chosen network connection.
 6. Open **Settings → Scio Notes**. Enter that exact base address (for example
    `http://100.x.y.z:8001` or `https://your-scio.your-tailnet.ts.net`), without
-   `/api` or a page path. Choose a vault folder, then tap **Save settings and sync**.
+   `/api` or a page path. If your Scio server requires authentication, paste a
+   read-only API key into **Scio API key** (otherwise leave it empty). Choose a
+   vault folder, then tap **Save settings and sync**.
 
 Use the same steps on desktop, with your computer's file manager. The minimum
 Obsidian version is 1.8.7. The plugin uses Obsidian's networking and Vault APIs;
