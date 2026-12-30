@@ -35,7 +35,8 @@ use the manual installation steps below.
 
 - Obsidian 1.8.7 or later, with community plugins enabled.
 - Your own running Scio instance with **Subjects → Lectures** and the lecture-note
-  API. Development targets Scio 0.7.1; older versions have not been validated.
+  API. Version 0.2.0 was tested against Scio 0.22.0; versions older than 0.7.1
+  have not been validated.
 - Network access from the device to Scio, over LAN, Tailscale or your own HTTPS
   setup. Tailscale is optional; it is not provided by the plugin. No public
   exposure of your Scio server is required.
@@ -48,16 +49,19 @@ use the manual installation steps below.
   filenames, timestamps and SHA-256 baselines are saved in the plugin's local
   `data.json` using Obsidian's plugin storage. No files outside the vault are read
   or written by the plugin.
-- Optional API key authentication: if your Scio server requires an API key, you
-  can configure an optional read-only Scio API key in **Settings → Scio Notes**.
-  When configured, the plugin sends `Authorization: Bearer <key>` on GET requests
-  to that server; when empty, no `Authorization` header is sent.
+- Optional API key authentication (Scio 0.22.0 or later): create a key in Scio
+  under **Settings → Account → API keys**, which requires a Scio account. Scio
+  shows the key only once, and it can only read. Paste it in Obsidian under
+  **Settings → Scio Notes**. When configured, the plugin sends
+  `Authorization: Bearer <key>` on GET requests to that server; when empty, no
+  `Authorization` header is sent.
 - Address binding and local storage: a saved API key is bound to the exact
   normalized Scio server origin and is cleared if you change the server address
   without entering a new key (and ignored if `data.json` does not match the
   active origin). Because the plugin must send the key on each sync, it is stored
-  in plaintext in `.obsidian/plugins/scio-notes/data.json`. Prefer a read-only
-  Scio API key, keep your vault private and never share `data.json`.
+  in plaintext in `.obsidian/plugins/scio-notes/data.json`. Use a separate Scio
+  API key for this plugin, so that you can revoke it on its own. Keep your vault
+  private and never share `data.json`.
 - Redirect limitation: Obsidian's `requestUrl` API does not offer an option to
   disable HTTP redirects. The plugin only requests paths on your configured Scio
   server origin; only point it at a trusted Scio server/proxy that does not
@@ -88,9 +92,10 @@ installation.
    check that your usual Scio address opens over your chosen network connection.
 6. Open **Settings → Scio Notes**. Enter that exact base address (for example
    `http://100.x.y.z:8001` or `https://your-scio.your-tailnet.ts.net`), without
-   `/api` or a page path. If your Scio server requires authentication, paste a
-   read-only API key into **Scio API key** (otherwise leave it empty). Choose a
-   vault folder, then tap **Save settings and sync**.
+   `/api` or a page path. If you use an API key (Scio 0.22.0 or later), create it
+   in Scio under **Settings → Account → API keys** and paste it into **Scio API
+   key**; otherwise leave the field empty. Choose a vault folder, then tap
+   **Save settings and sync**.
 
 Use the same steps on desktop, with your computer's file manager. The minimum
 Obsidian version is 1.8.7. The plugin uses Obsidian's networking and Vault APIs;

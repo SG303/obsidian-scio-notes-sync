@@ -6,11 +6,14 @@ from the Scio application. Public releases are recorded in dated sections below.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - Optional read-only Scio API key support (`Authorization: Bearer`) in plugin
   settings, bound to the exact normalized server origin, with clear HTTP 401/403
-  errors and clean mid-sync abort on authentication failures.
+  errors and clean mid-sync abort on authentication failures. Create the key in
+  Scio 0.22.0 or later under **Settings → Account → API keys**.
 
 ### Changed
 
